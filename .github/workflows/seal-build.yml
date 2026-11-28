@@ -1,0 +1,121 @@
+# Build and test log4j 1.2.17 the way the project itself does: `mvn verify`
+# compiles with source/target 1.4, and the maven-antrun-plugin `runAll`
+# execution (test phase) runs the JUnit regression suite in tests/build.xml.
+# Upstream has no GitHub Actions CI; this workflow was authored for the
+# ali-security fork.
+name: seal-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Space- or comma-separated tests/build.xml targets to run instead of runAll (e.g. PatternParser SocketServer); empty runs the full suite"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MAVEN_VERSION: 3.6.3
+      JDK_TARBALL: zulu7.56.0.11-ca-jdk7.0.352-linux_x64.tar.gz
+      HOME_DIR: /home/runner
+      MAVEN_OPTS: -Dhttps.protocols=TLSv1.2 -Xmx1g
+    steps:
+      - uses: actions/checkout@v4
+
+      # The release was compiled with JDK 1.6 for target 1.4; JDK 7 is the
+      # oldest JDK that runs a Maven able to reach Maven Central over TLS 1.2.
+      # setup-java's zulu resolver no longer lists JDK 7, so the Azul tarball
+      # is downloaded directly and installed as a jdkfile.
+      - name: Cache JDK 7 tarball
+        id: jdk-dist
+        uses: actions/cache@v4
+        with:
+          path: ~/jdk-dist
+          key: jdk-dist-${{ runner.os }}-${{ runner.arch }}-${{ env.JDK_TARBALL }}
+
+      - name: Download JDK 7
+        if: steps.jdk-dist.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/jdk-dist"
+          curl -fsSL -o "$HOME/jdk-dist/${JDK_TARBALL}" "https://cdn.azul.com/zulu/bin/${JDK_TARBALL}"
+
+      - name: Set up JDK 7
+        uses: actions/setup-java@v4
+        with:
+          distribution: jdkfile
+          jdkFile: ${{ env.HOME_DIR }}/jdk-dist/${{ env.JDK_TARBALL }}
+          java-version: "7.0.352"
+          architecture: x64
+          cache: maven
+
+      - name: Cache Maven distribution
+        id: maven-dist
+        uses: actions/cache@v4
+        with:
+          path: ~/apache-maven-${{ env.MAVEN_VERSION }}
+          key: maven-dist-${{ runner.os }}-${{ env.MAVEN_VERSION }}
+
+      - name: Install Maven ${{ env.MAVEN_VERSION }}
+        if: steps.maven-dist.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" \
+            | tar -xz -C "$HOME"
+
+      - name: Put Maven on PATH
+        run: |
+          echo "$HOME/apache-maven-${MAVEN_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Show toolchain
+        run: |
+          java -version
+          mvn -v
+
+      # Scoped runs (test-filter set) point the runAll target at the selected
+      # tests/build.xml targets instead of the full regression suite.
+      - name: Select tests
+        if: ${{ inputs.test-filter != '' }}
+        run: |
+          targets=$(echo "${{ inputs.test-filter }}" | tr ' ' ',' | sed 's/,,*/,/g; s/^,//; s/,$//')
+          echo "Running only tests/build.xml targets: $targets"
+          sed -i "s|<target name=\"runAll\" depends=\"[^\"]*\"/>|<target name=\"runAll\" depends=\"$targets\"/>|" tests/build.xml
+          grep -n "<target name=\"runAll\" depends=\"$targets\"/>" tests/build.xml
+
+      - name: Build and test (mvn verify)
+        run: |
+          set -o pipefail
+          mvn -B -e clean verify -Dmaven.site.skip=true 2>&1 | tee build.log
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: log4j-jar
+          path: |
+            target/log4j-*.jar
+            !target/log4j-*-sources.jar
+            !target/log4j-*-javadoc.jar
+          if-no-files-found: error
+
+      - name: Test summary
+        if: ${{ always() }}
+        run: |
+          awk '
+            /\[junit\] Testsuite: / { suite = $NF; next }
+            /\[junit\] Tests run: / && suite != "" {
+              line = $0; sub(/.*Tests run: /, "", line)
+              split(line, f, /, */)
+              run = f[1]; sub(/[^0-9].*/, "", run)
+              fail = f[2]; sub(/.*: /, "", fail)
+              err = f[3]; sub(/.*: /, "", err)
+              printf "  %-60s run=%d failures=%d errors=%d\n", suite, run, fail, err
+              suites++; total += run; failures += fail; errors += err; suite = ""
+            }
+            END {
+              print "----------------------------------------------------------------"
+              printf "JUnit summary: %d suites, Tests run: %d, Passed: %d, Failures: %d, Errors: %d, Skipped: 0\n", suites, total, total - failures - errors, failures, errors
+              if (suites == 0) { print "No JUnit suites found in build.log"; exit 1 }
+              if (failures + errors > 0) exit 1
+            }
+          ' build.log

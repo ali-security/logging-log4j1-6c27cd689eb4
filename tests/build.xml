@@ -175,7 +175,8 @@
                                      CyclicBuffer, OR,
                                      LevelMatchFilter, PatternParser, 
                                      ErrorHandler,Rewrite, JNDIUtil, JMSAppender,
-                                     HardenedObjectInputStream"/>
+                                     HardenedObjectInputStream,
+                                     NTEventLogAppenderDllLoading"/>
 
   <!-- ================================================================= -->
   <!-- Longer unit tests                                                 -->
@@ -487,6 +488,15 @@
       <classpath refid="tests.classpath"/>
       <formatter type="plain" usefile="false"/>
       <test name="org.apache.log4j.nt.NTEventLogAppenderTest" />
+    </junit>
+  </target>
+
+  <target name="NTEventLogAppenderDllLoading" depends="build">
+    <junit printsummary="yes" fork="yes"
+        haltonfailure="${haltonfailure}" dir="${basedir}">
+      <classpath refid="tests.classpath"/>
+      <formatter type="plain" usefile="false"/>
+      <test name="org.apache.log4j.nt.NTEventLogAppenderDllLoadingTest" />
     </junit>
   </target>
 
